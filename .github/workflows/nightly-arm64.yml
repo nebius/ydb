@@ -44,6 +44,7 @@ jobs:
           increment: "false"
           run_tests: "true"
           test_size: small,medium,large
+          patch_jemalloc_64k: 'true'
           test_tool_url: https://ydb-nebius-ci-public-609722444123-us-east-1.s3.us-east-1.amazonaws.com/resources/test_tool_aarch64
           additional_ya_make_args: -DMKQL_DISABLE_CODEGEN=1 -DCXXFLAGS=-DMKQL_DISABLE_CODEGEN -k
           collect_coredumps: "false"

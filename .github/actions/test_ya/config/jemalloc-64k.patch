@@ -1,0 +1,31 @@
+# From yandex/yatool PR #37 (f3beee4c4bfccfeb7271a4c64f183a675f421676),
+# signed off by Konstantin Khlebnikov <koct9i@gmail.com>.
+diff --git a/contrib/libs/jemalloc/include/jemalloc/internal/jemalloc_internal_defs-linux-aarch64.h b/contrib/libs/jemalloc/include/jemalloc/internal/jemalloc_internal_defs-linux-aarch64.h
+new file mode 100644
+--- /dev/null
++++ b/contrib/libs/jemalloc/include/jemalloc/internal/jemalloc_internal_defs-linux-aarch64.h
+@@ -0,0 +1,12 @@
++#pragma once
++
++#include "jemalloc_internal_defs-linux.h"
++
++#undef LG_PAGE
++#undef LG_HUGEPAGE
++
++// 64 KiB page size is compatible with 4, 16, 64 KiB
++#define LG_PAGE 16
++
++// 2 MiB huge pages are available in all modes
++#define LG_HUGEPAGE 21
+diff --git a/contrib/libs/jemalloc/include/jemalloc/internal/jemalloc_internal_defs.h b/contrib/libs/jemalloc/include/jemalloc/internal/jemalloc_internal_defs.h
+--- a/contrib/libs/jemalloc/include/jemalloc/internal/jemalloc_internal_defs.h
++++ b/contrib/libs/jemalloc/include/jemalloc/internal/jemalloc_internal_defs.h
+@@ -8,6 +8,8 @@
+ #   include "jemalloc_internal_defs-win.h"
+ #elif defined(__linux__) && defined(__arm__)
+ #   include "jemalloc_internal_defs-linux-arm.h"
++#elif defined(__linux__) && defined(__aarch64__)
++#   include "jemalloc_internal_defs-linux-aarch64.h"
+ #else
+ #   include "jemalloc_internal_defs-linux.h"
+ #endif

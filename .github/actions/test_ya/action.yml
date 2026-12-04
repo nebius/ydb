@@ -55,6 +55,9 @@ inputs:
   run_tests:
     description: Run tests
     default: 'true'
+  patch_jemalloc_64k:
+    description: Apply the Linux ARM64 64 KiB jemalloc patch to the source checkout
+    default: 'false'
   test_tool_url:
     description: Optional standalone test_tool binary URL; passed to ya as --test-tool-bin
   test_retry_count:
@@ -128,6 +131,7 @@ runs:
       shell: bash
       env:
         SOURCE_GITHUB_TOKEN: ${{ inputs.source_github_token || github.token }}
+        PATCH_JEMALLOC_64K: ${{ inputs.patch_jemalloc_64k }}
       run: bash "$TEST_YA_ACTION_PATH/build.sh"
 
     - name: Publish reports and final status

@@ -47,24 +47,34 @@ for target in "${targets[@]}"; do
 done
 "$YA_EXECUTABLE" --version 2>&1 | tee "$PUBLIC_DIR/ya-version.txt"
 graph_opts=()
-# Remove this file to disable the temporary source workaround.
-source_patch="$TEST_YA_ACTION_PATH/config/tmp-fixes.patch"
+# Remove a patch file to disable that temporary workaround.
+source_patches=("$TEST_YA_ACTION_PATH/config/tmp-fixes.patch")
+if [[ "${PATCH_JEMALLOC_64K:-false}" == true ]]; then
+    source_patches+=("$TEST_YA_ACTION_PATH/config/jemalloc-64k.patch")
+fi
 if [[ "${INCREMENT:-false}" == true ]]; then
     base=${SOURCE_BASE_SHA:-$ORIGINAL_HEAD~1}
     if ! git cat-file -e "$base^{commit}" 2>/dev/null; then git fetch --no-tags --depth=1 origin "$base"; fi
     "$CI_PYTHON" -c 'import json,sys; json.dump(sys.argv[1:],sys.stdout)' "$YA_EXECUTABLE" make "${params[@]}" > "$CI_STATE_DIR/graph-command.json"
     printf '10 [Graph comparison](%s/graph_compare_log.txt)\n' "$PUBLIC_DIR_URL" >> "$SUMMARY_LINKS"
+    patch_args=()
+    for patch in "${source_patches[@]}"; do patch_args+=(--apply-patch "$patch"); done
     "$CI_PYTHON" "$TEST_YA_HELPERS_DIR/graph_compare.py" \
         --command-file "$CI_STATE_DIR/graph-command.json" --result-graph-path "$CI_STATE_DIR/graph.json" \
         --result-context-path "$CI_STATE_DIR/context.json" --work-dir "$CI_STATE_DIR/graphs" \
-        --summary-file "$PUBLIC_DIR/graph_summary.md" --apply-patch "$source_patch" "$base" "$ORIGINAL_HEAD" "${targets[@]}" \
+        --summary-file "$PUBLIC_DIR/graph_summary.md" "${patch_args[@]}" "$base" "$ORIGINAL_HEAD" "${targets[@]}" \
         2>&1 | tee "$PUBLIC_DIR/graph_compare_log.txt"
     graph_opts=(--build-custom-json "$CI_STATE_DIR/graph.json" --custom-context "$CI_STATE_DIR/context.json")
 fi
-if [[ -f "$source_patch" ]]; then
-    echo "Applying temporary source patch: $source_patch"
-    git apply "$source_patch"
-fi
+for patch in "${source_patches[@]}"; do
+    [[ -f "$patch" ]] || continue
+    if git apply --reverse --check "$patch" 2>/dev/null; then
+        echo "Source patch already present: $patch"
+    else
+        echo "Applying temporary source patch: $patch"
+        git apply "$patch"
+    fi
+done
 if [[ -n "${REMOTE_CACHE_URI:-}" ]]; then
     params+=(--bazel-remote-store --bazel-remote-base-uri "$REMOTE_CACHE_URI")
     if [[ -n "${REMOTE_CACHE_USERNAME:-}" ]]; then
