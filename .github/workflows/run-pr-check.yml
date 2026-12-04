@@ -139,7 +139,7 @@ jobs:
           increment: ${{ inputs.incremental }}
           run_tests: "true"
           test_size: ${{ inputs.test_sizes }}
-          test_tool_url: ""
+          test_tool_url: ${{ matrix.arch == 'arm64' && 'https://ydb-nebius-ci-public-609722444123-us-east-1.s3.us-east-1.amazonaws.com/resources/test_tool_aarch64' || '' }}
           test_threads: ${{ steps.prepare.outputs.test_threads }}
           link_threads: ${{ steps.prepare.outputs.link_threads }}
           additional_ya_make_args: >-
