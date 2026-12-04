@@ -144,6 +144,7 @@ jobs:
           test_threads: ${{ steps.prepare.outputs.test_threads }}
           link_threads: ${{ steps.prepare.outputs.link_threads }}
           additional_ya_make_args: >-
+            --regular-tests
             ${{ matrix.arch == 'arm64' && '-DMKQL_DISABLE_CODEGEN=1 -DCXXFLAGS=-DMKQL_DISABLE_CODEGEN' || '' }}
             ${{ inputs.keep_going && '-k' || '' }}
           collect_coredumps: "false"
