@@ -8,6 +8,10 @@ on:
         description: Pull request number
         required: true
         type: number
+      expected_head_sha:
+        description: PR head SHA from webhook; leave empty for a manual run
+        type: string
+        default: ''
       target:
         description: Build/test target (or space-separated targets)
         type: string
@@ -16,7 +20,7 @@ on:
       x86:
         description: Build and test on x86_64
         type: boolean
-        default: true
+        default: false
       arm64:
         description: Build and test on ARM64
         type: boolean
@@ -45,10 +49,18 @@ on:
         description: Upload build results to remote cache
         type: boolean
         default: true
+      post_comment:
+        description: Post and update the check comment on the upstream PR
+        type: boolean
+        default: true
 
 permissions:
   contents: read
   actions: read
+
+concurrency:
+  group: pr-check-${{ inputs.pr_id }}
+  cancel-in-progress: false
 
 env:
   PR_OWNER: ydb-platform
@@ -57,55 +69,183 @@ env:
 jobs:
   authorize-pr:
     runs-on: ubuntu-slim
-    # Exact GitHub logins and target (base) branch names.
-    # Both whitelists must match. Empty lists disable all checks.
     env:
-      ALLOWED_AUTHORS: "[]"
-      ALLOWED_BASE_BRANCHES: "[]"
+      ALLOWED_AUTHORS: ${{ vars.PR_CHECK_ALLOWED_AUTHORS || '[]' }}
+      ALLOWED_BASE_BRANCHES: ${{ vars.PR_CHECK_ALLOWED_BASE_BRANCHES || '[]' }}
     outputs:
       allowed: ${{ steps.policy.outputs.result }}
+      head_sha: ${{ steps.policy.outputs.head_sha }}
+      base_branch: ${{ steps.policy.outputs.base_branch }}
     steps:
       - name: Fetch PR and check whitelists
         id: policy
         uses: actions/github-script@v9
         env:
           PR_ID: ${{ inputs.pr_id }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
           RUN_X86: ${{ inputs.x86 }}
           RUN_ARM64: ${{ inputs.arm64 }}
         with:
           script: |
-            if (process.env.RUN_X86 !== 'true' && process.env.RUN_ARM64 !== 'true') {
+            const expected = process.env.EXPECTED_HEAD_SHA;
+            const prNumber = Number(process.env.PR_ID);
+            if (!Number.isSafeInteger(prNumber) || prNumber < 1) {
+              core.setFailed('pr_id must be a positive integer.');
+              return false;
+            }
+            if (expected && !/^[0-9a-f]{40}$/.test(expected)) {
+              core.setFailed('expected_head_sha must be a full lowercase Git SHA.');
+              return false;
+            }
+            if (!expected && process.env.RUN_X86 !== 'true' && process.env.RUN_ARM64 !== 'true') {
               core.setFailed('Select at least one architecture: x86 or arm64.');
               return false;
             }
-            return true;
             const { data: pr } = await github.rest.pulls.get({
               owner: process.env.PR_OWNER,
               repo: process.env.PR_REPO,
-              pull_number: Number(process.env.PR_ID),
+              pull_number: prNumber,
             });
 
             const authors = JSON.parse(process.env.ALLOWED_AUTHORS);
             const branches = JSON.parse(process.env.ALLOWED_BASE_BRANCHES);
+            for (const list of [authors, branches]) {
+              if (!Array.isArray(list) || !list.every(value => typeof value === 'string')) {
+                throw new Error('PR check allowlists must be JSON arrays of strings.');
+              }
+            }
             const allowed = pr.state === 'open'
-              && authors.includes(pr.user.login)
-              && branches.includes(pr.base.ref);
+              && authors.some(login => login.toLowerCase() === pr.user?.login.toLowerCase())
+              && branches.includes(pr.base.ref)
+              && (!expected || expected === pr.head.sha);
+            if (allowed) {
+              core.setOutput('head_sha', pr.head.sha);
+              core.setOutput('base_branch', pr.base.ref);
+            }
+            if (expected && expected !== pr.head.sha) core.info('Skipping stale webhook event.');
 
             core.info(`PR #${pr.number}: author=${pr.user.login}, base=${pr.base.ref}, state=${pr.state}`);
             core.info(allowed ? 'PR checks authorized.' : 'PR checks skipped by policy.');
             return allowed;
 
-  check-pr:
+  announce:
     needs: authorize-pr
-    if: needs.authorize-pr.outputs.allowed == 'true'
+    if: inputs.post_comment && needs.authorize-pr.outputs.allowed == 'true'
+    runs-on: ubuntu-slim
+    outputs:
+      comment_id: ${{ steps.comment.outputs.comment_id }}
+    steps:
+      - name: Post the run link on the PR
+        id: comment
+        uses: actions/github-script@v9
+        env:
+          PR_ID: ${{ inputs.pr_id }}
+          HEAD_SHA: ${{ needs.authorize-pr.outputs.head_sha }}
+          RUN_X86: ${{ inputs.expected_head_sha == '' && inputs.x86 }}
+          RUN_ARM64: ${{ inputs.expected_head_sha != '' || inputs.arm64 }}
+        with:
+          github-token: ${{ secrets.YDBOT_TOKEN }}
+          script: |
+            const runUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${context.runId}`;
+            const platforms = [process.env.RUN_ARM64 === 'true' && 'ARM64', process.env.RUN_X86 === 'true' && 'x86_64']
+              .filter(Boolean).join(', ');
+            const { data: comment } = await github.rest.issues.createComment({
+              owner: process.env.PR_OWNER, repo: process.env.PR_REPO,
+              issue_number: Number(process.env.PR_ID),
+              body: `🟡 [Nebius CI check started](${runUrl}) for \`${process.env.HEAD_SHA}\`.\n\nPlatforms: ${platforms}.`,
+            });
+            core.setOutput('comment_id', String(comment.id));
+
+  check-pr:
+    needs: [authorize-pr, announce]
+    if: >-
+      !cancelled() && needs.authorize-pr.result == 'success' && needs.authorize-pr.outputs.allowed == 'true' &&
+      (!inputs.post_comment || needs.announce.result == 'success')
     uses: ./.github/workflows/run-pr-check.yml
-    secrets: inherit
+    secrets:
+      AWS_KEY_ID: ${{ secrets.AWS_KEY_ID }}
+      AWS_KEY_VALUE: ${{ secrets.AWS_KEY_VALUE }}
+      REMOTE_CACHE_USERNAME: ${{ secrets.REMOTE_CACHE_USERNAME }}
+      REMOTE_CACHE_PASSWORD: ${{ secrets.REMOTE_CACHE_PASSWORD }}
     with:
       pr_id: ${{ fromJSON(inputs.pr_id) }}
-      target: ${{ inputs.target }}
-      x86: ${{ inputs.x86 }}
-      arm64: ${{ inputs.arm64 }}
-      incremental: ${{ inputs.incremental }}
-      test_sizes: ${{ inputs.test_sizes }}
-      keep_going: ${{ inputs.keep_going }}
-      put_to_cache: ${{ inputs.put_to_cache }}
+      authorized_head_sha: ${{ needs.authorize-pr.outputs.head_sha }}
+      authorized_base_branch: ${{ needs.authorize-pr.outputs.base_branch }}
+      target: ${{ inputs.expected_head_sha != '' && 'ydb/' || inputs.target }}
+      x86: ${{ inputs.expected_head_sha == '' && inputs.x86 }}
+      arm64: ${{ inputs.expected_head_sha != '' || inputs.arm64 }}
+      incremental: ${{ inputs.expected_head_sha == '' && inputs.incremental }}
+      test_sizes: ${{ inputs.expected_head_sha != '' && 'small,medium' || inputs.test_sizes }}
+      keep_going: ${{ inputs.expected_head_sha == '' && inputs.keep_going }}
+      put_to_cache: ${{ inputs.expected_head_sha == '' && inputs.put_to_cache }}
+
+  finish-comment:
+    needs: [authorize-pr, announce, check-pr]
+    if: always() && needs.announce.outputs.comment_id != ''
+    runs-on: ubuntu-slim
+    steps:
+      - name: Download ARM64 test counters
+        if: inputs.expected_head_sha != '' || inputs.arm64
+        uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          name: pr-check-counts-arm64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pr-check-counts/arm64
+
+      - name: Download x86_64 test counters
+        if: inputs.expected_head_sha == '' && inputs.x86
+        uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          name: pr-check-counts-x64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pr-check-counts/x64
+
+      - name: Update the PR comment
+        uses: actions/github-script@v9
+        env:
+          COMMENT_ID: ${{ needs.announce.outputs.comment_id }}
+          HEAD_SHA: ${{ needs.authorize-pr.outputs.head_sha }}
+          CHECK_RESULT: ${{ needs.check-pr.result }}
+          RUN_X86: ${{ inputs.expected_head_sha == '' && inputs.x86 }}
+          RUN_ARM64: ${{ inputs.expected_head_sha != '' || inputs.arm64 }}
+        with:
+          github-token: ${{ secrets.YDBOT_TOKEN }}
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const runUrl = `${process.env.GITHUB_SERVER_URL}/${process.env.GITHUB_REPOSITORY}/actions/runs/${context.runId}`;
+            const result = process.env.CHECK_RESULT;
+            const icon = result === 'success' ? '🟢' : result === 'failure' ? '🔴' : '⚪';
+            const lines = [
+              '| Platform | Tests | Passed | Errors | Failed | Skipped | Muted |',
+              '| :--- | ---: | ---: | ---: | ---: | ---: | ---: |',
+            ];
+            const keys = ['PASS', 'ERROR', 'FAIL', 'SKIP', 'MUTE'];
+            let missing = false;
+            for (const [arch, label, enabled] of [
+              ['arm64', 'ARM64', process.env.RUN_ARM64], ['x64', 'x86_64', process.env.RUN_X86],
+            ]) {
+              if (enabled !== 'true') continue;
+              const file = path.join(process.env.RUNNER_TEMP, 'pr-check-counts', arch, 'test-counts.json');
+              try {
+                const info = fs.lstatSync(file);
+                if (!info.isFile() || info.size > 4096) throw new Error('Invalid counters file');
+                const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+                const counts = keys.map(key => data[key]);
+                if (counts.some(count => !Number.isSafeInteger(count) || count < 0)) throw new Error('Invalid counters');
+                const total = counts.reduce((sum, count) => sum + count, 0);
+                if (!Number.isSafeInteger(total)) throw new Error('Invalid total');
+                lines.push(`| ${label} | ${total} | ${counts.join(' | ')} |`);
+              } catch (error) {
+                if (error.code !== 'ENOENT') core.warning(`Could not read ${label} test counters.`);
+                lines.push(`| ${label} | — | — | — | — | — | — |`);
+                missing = true;
+              }
+            }
+            if (missing) lines.push('', '—: test counters not available. See the run summary and logs.');
+            await github.rest.issues.updateComment({
+              owner: process.env.PR_OWNER, repo: process.env.PR_REPO,
+              comment_id: Number(process.env.COMMENT_ID),
+              body: `${icon} [Nebius CI check](${runUrl}) for \`${process.env.HEAD_SHA}\`: **${result}**.\n\n` +
+                lines.join('\n'),
+            });

@@ -7,6 +7,14 @@ on:
         description: Pull request number in ydb-platform/ydb
         required: true
         type: number
+      authorized_head_sha:
+        description: PR head SHA verified by the caller
+        type: string
+        required: true
+      authorized_base_branch:
+        description: PR target branch verified by the caller
+        type: string
+        required: true
       target:
         description: Build/test target (or space-separated targets)
         type: string
@@ -14,7 +22,7 @@ on:
       x86:
         description: Build and test on x86_64
         type: boolean
-        default: true
+        default: false
       arm64:
         description: Build and test on ARM64
         type: boolean
@@ -44,8 +52,6 @@ on:
         required: false
       REMOTE_CACHE_PASSWORD:
         required: false
-      GH_PERSONAL_ACCESS_TOKEN:
-        required: false
 
 permissions:
   contents: read
@@ -56,7 +62,44 @@ env:
   PR_REPO: ydb
 
 jobs:
+  resolve:
+    name: Resolve authorized PR merge commit
+    runs-on: ubuntu-slim
+    outputs:
+      base_sha: ${{ steps.merge.outputs.base_sha }}
+      merge_sha: ${{ steps.merge.outputs.merge_sha }}
+    steps:
+      - name: Check PR mergeability
+        id: merge
+        uses: actions/github-script@v9
+        env:
+          PR_ID: ${{ inputs.pr_id }}
+          HEAD_SHA: ${{ inputs.authorized_head_sha }}
+          BASE_BRANCH: ${{ inputs.authorized_base_branch }}
+        with:
+          script: |
+            for (let attempt = 1; attempt <= 60; attempt++) {
+              const { data: pr } = await github.rest.pulls.get({
+                owner: process.env.PR_OWNER, repo: process.env.PR_REPO,
+                pull_number: Number(process.env.PR_ID),
+              });
+              if (pr.state !== 'open') return core.setFailed('PR is not open.');
+              if (!process.env.HEAD_SHA || !process.env.BASE_BRANCH ||
+                  pr.head.sha !== process.env.HEAD_SHA || pr.base.ref !== process.env.BASE_BRANCH) {
+                return core.setFailed('PR head or target branch changed after authorization. Start a new check.');
+              }
+              if (pr.mergeable === false) return core.setFailed('PR has merge conflicts.');
+              if (pr.mergeable === true && pr.merge_commit_sha) {
+                core.setOutput('base_sha', pr.base.sha);
+                core.setOutput('merge_sha', pr.merge_commit_sha);
+                return;
+              }
+              if (attempt < 60) await new Promise(resolve => setTimeout(resolve, 5000));
+            }
+            core.setFailed('Unable to resolve PR mergeability/merge commit SHA. Re-run the check.');
+
   check:
+    needs: resolve
     name: Check PR (${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -84,35 +127,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check PR mergeability
-        id: merge
-        uses: actions/github-script@v9
-        with:
-          script: |
-            for (let attempt = 1; attempt <= 60; attempt++) {
-              const { data: pr } = await github.rest.pulls.get({
-                owner: process.env.PR_OWNER, repo: process.env.PR_REPO,
-                pull_number: Number(process.env.PR_ID),
-              });
-              core.setOutput('base_sha', pr.base.sha);
-              core.setOutput('base_branch', pr.base.ref);
-              core.setOutput('pr_head_sha', pr.head.sha);
-              core.info(`Mergeability attempt ${attempt}/60: ${pr.mergeable}`);
-              if (pr.state !== 'open') return core.setFailed('PR is not open.');
-              if (pr.mergeable === false) return core.setFailed('Merge conflict detected. Rebase or merge the target branch into the PR.');
-              if (pr.mergeable === true) {
-                core.setOutput('merge_sha', pr.merge_commit_sha);
-                return;
-              }
-              if (attempt < 60) await new Promise(resolve => setTimeout(resolve, 5000));
-            }
-            core.setFailed('Unable to resolve PR mergeability/merge commit SHA. Re-run the check.');
-
       - name: Checkout YDB PR merge commit
         uses: actions/checkout@v7
         with:
           repository: ${{ format('{0}/{1}', env.PR_OWNER, env.PR_REPO) }}
-          ref: ${{ steps.merge.outputs.merge_sha }}
+          ref: ${{ needs.resolve.outputs.merge_sha }}
           path: ydb
           fetch-depth: 2
           persist-credentials: false
@@ -128,12 +147,11 @@ jobs:
           source_dir: ${{ env.SOURCE_DIR }}
           source_repository: ${{ format('{0}/{1}', env.PR_OWNER, env.PR_REPO) }}
           pull_number: ${{ inputs.pr_id }}
-          head_sha: ${{ steps.merge.outputs.pr_head_sha }}
-          base_sha: ${{ steps.merge.outputs.base_sha }}
-          custom_branch_name: ${{ steps.merge.outputs.base_branch }}
-          source_github_token: ${{ secrets.GH_PERSONAL_ACCESS_TOKEN }}
-          post_comments: ${{ vars.POST_UPSTREAM_COMMENTS == 'true' }}
-          post_statuses: ${{ vars.POST_UPSTREAM_STATUSES == 'true' }}
+          head_sha: ${{ inputs.authorized_head_sha }}
+          base_sha: ${{ needs.resolve.outputs.base_sha }}
+          custom_branch_name: ${{ inputs.authorized_base_branch }}
+          post_comments: 'false'
+          post_statuses: 'false'
           build_preset: ${{ env.BUILD_PRESET }}
           build_target: ${{ env.BUILD_TARGET }}
           increment: ${{ inputs.incremental }}
@@ -157,6 +175,15 @@ jobs:
             ${{ format('{{"AWS_BUCKET":{0},"AWS_ENDPOINT":{1},"AWS_REGION":{2},"REMOTE_CACHE_URL":{3}}}',
               toJSON(vars.AWS_BUCKET), toJSON(vars.AWS_ENDPOINT), toJSON(vars.AWS_REGION),
               toJSON(vars.REMOTE_CACHE_URL_YA)) }}
+
+      - name: Upload test counters
+        if: always() && steps.build.outcome != 'skipped'
+        uses: actions/upload-artifact@v6
+        with:
+          name: pr-check-counts-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: ${{ env.RESULTS_DIR }}/test-counts.json
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload build logs and report
         if: always()

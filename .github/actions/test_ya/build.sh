@@ -157,8 +157,9 @@ for (( retry=1; retry<=TEST_RETRY_COUNT; retry++ )); do
         --status_report_file "$CURRENT_PUBLIC_DIR/status.txt" --is_retry "$((retry > 1))" \
         --is_last_retry "$last_retry" --is_test_result_ignored "$IS_TEST_RESULT_IGNORED" \
         --comment_color_file "$CURRENT_PUBLIC_DIR/summary_color.txt" \
-        --comment_text_file "$CURRENT_PUBLIC_DIR/summary_text.txt" --ya-output "$attempt_log" "${summary_args[@]}" \
+        --comment_text_file "$CURRENT_PUBLIC_DIR/summary_text.txt" --ya-output "$attempt_log" --counts-file "$CURRENT_PUBLIC_DIR/test-counts.json" "${summary_args[@]}" \
         Tests "$CURRENT_PUBLIC_DIR/ya-test.html" "$report"
+    cp "$CURRENT_PUBLIC_DIR/test-counts.json" "$PUBLIC_DIR/test-counts.json"
     cp "$CURRENT_PUBLIC_DIR/summary_text.txt" "$PUBLIC_DIR/summary_text.txt"
     cp "$CURRENT_PUBLIC_DIR/summary_color.txt" "$PUBLIC_DIR/summary_color.txt"
     previous=$report

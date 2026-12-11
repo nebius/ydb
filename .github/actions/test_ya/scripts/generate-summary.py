@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Reporting-only adaptation of upstream generate-summary.py; no analytics or history."""
 import argparse
+from collections import Counter
 import dataclasses
 import json
 import math
@@ -153,6 +154,7 @@ def main():
     parser.add_argument('--pr_number', type=int)
     parser.add_argument('--workflow_run_id')
     parser.add_argument('--build_failed', action='store_true')
+    parser.add_argument('--counts-file', type=Path, help='JSON test counts for machine-readable summaries')
     parser.add_argument('--ya-output', type=Path, help='Console log for this build attempt')
     parser.add_argument('args', nargs='+', metavar='TITLE html_out report_path')
     args = parser.parse_args()
@@ -160,7 +162,7 @@ def main():
         parser.error('Expected TITLE html_out report_path triples')
     execution_notes = ya_execution_notes(args.ya_output)
     body = [f'- {note}' for note in execution_notes] + ([''] if execution_notes else [])
-    total_tests = 0
+    counts = Counter({status.name: 0 for status in TestStatus})
     failed = args.build_failed
     for index in range(0, len(args.args), 3):
         title, html_file, report_file = args.args[index:index + 3]
@@ -169,7 +171,7 @@ def main():
             raise ValueError(f'Expected results array in {report_file}')
         tests = [TestResult.from_build_results_report(result) for result in report['results']
                  if result.get('status') and result.get('type') != 'build' and not result.get('suite')]
-        total_tests += len(tests)
+        counts.update(test.status.name for test in tests)
         html_path = Path(html_file)
         if not html_path.is_absolute():
             html_path = Path(args.public_dir) / html_path
@@ -186,7 +188,7 @@ def main():
             links.append(line.split(' ', 1)[1])
     outcome = 'failure' if failed else 'success'
     color = 'red' if failed and args.is_last_retry else 'yellow' if failed else 'green'
-    text = 'Build/tests failed.' if failed else 'Tests successful.' if total_tests else 'No tests were reported.'
+    text = 'Build/tests failed.' if failed else 'Tests successful.' if sum(counts.values()) else 'No tests were reported.'
     if failed and not args.is_last_retry:
         text += ' Going to retry failed tests.'
     if args.is_test_result_ignored:
@@ -195,6 +197,8 @@ def main():
     content = '\n'.join([text, '', ' | '.join(links), ''] + body + [f'[Mute rules used in this run]({mute_url}).', ''])
     Path(args.comment_text_file).write_text(content, encoding='utf-8')
     Path(args.comment_color_file).write_text(color, encoding='utf-8')
+    if args.counts_file:
+        args.counts_file.write_text(json.dumps(counts) + '\n', encoding='utf-8')
     if args.status_report_file:
         Path(args.status_report_file).write_text(outcome, encoding='utf-8')
     if os.environ.get('GITHUB_STEP_SUMMARY'):
