@@ -1,0 +1,13 @@
+diff --git a/yt/yql/providers/yt/comp_nodes/dq/dq_yt_reader_impl.h b/yt/yql/providers/yt/comp_nodes/dq/dq_yt_reader_impl.h
+index ddb33549373..05f2c6032e9 100644
+--- a/yt/yql/providers/yt/comp_nodes/dq/dq_yt_reader_impl.h
++++ b/yt/yql/providers/yt/comp_nodes/dq/dq_yt_reader_impl.h
+@@ -38,7 +38,7 @@ public:
+         TType* itemType, const TVector<TString>& tableNames, TVector<std::pair<NYT::TRichYPath, NYT::TFormat>>&& tables,
+         NKikimr::NMiniKQL::IStatsRegistry* jobStats, size_t inflight, size_t timeout, const TVector<ui64>& tableOffsets,
+         const TString& optLLVM)
+-        : TBaseComputation(ctx.Mutables, this, EValueRepresentation::Boxed, EValueRepresentation::Boxed)
++        : TBaseComputation(ctx.Mutables, this, EValueRepresentation::Boxed)
+         , Width(AS_TYPE(TStructType, itemType)->GetMembersCount())
+         , CodecCtx(ctx.Env, ctx.FunctionRegistry, &ctx.HolderFactory)
+         , ClusterUrl(clusterUrl)

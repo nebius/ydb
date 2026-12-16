@@ -47,11 +47,21 @@ for target in "${targets[@]}"; do
 done
 "$YA_EXECUTABLE" --version 2>&1 | tee "$PUBLIC_DIR/ya-version.txt"
 graph_opts=()
-# Remove a patch file to disable that temporary workaround.
-source_patches=("$TEST_YA_ACTION_PATH/config/tmp-fixes.patch")
-if [[ "${PATCH_JEMALLOC_64K:-false}" == true ]]; then
-    source_patches+=("$TEST_YA_ACTION_PATH/config/jemalloc-64k.patch")
-fi
+# Pick the target branch's patches in bytewise filename order, with no fallback.
+source_patches=()
+collect_source_patches() {
+    local LC_ALL=C patch
+    # Branch names must identify a single directory, never a path.
+    [[ "$BASE_BRANCH" =~ ^[[:alnum:]_.-]+$ && "$BASE_BRANCH" != . && "$BASE_BRANCH" != .. ]] || return 0
+    local patch_dir="$TEST_YA_ACTION_PATH/config/patches/$BASE_BRANCH"
+    for patch in "$patch_dir"/*.patch; do
+        [[ -f "$patch" ]] || continue
+        if [[ "$patch" != *.arm64.patch || "${PATCH_JEMALLOC_64K:-false}" == true ]]; then
+            source_patches+=("$patch")
+        fi
+    done
+}
+collect_source_patches
 if [[ "${INCREMENT:-false}" == true ]]; then
     base=${SOURCE_BASE_SHA:-$ORIGINAL_HEAD~1}
     if ! git cat-file -e "$base^{commit}" 2>/dev/null; then git fetch --no-tags --depth=1 origin "$base"; fi

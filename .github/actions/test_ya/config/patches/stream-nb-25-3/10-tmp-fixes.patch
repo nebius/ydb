@@ -1,0 +1,29 @@
+diff --git a/ydb/tools/ya.make b/ydb/tools/ya.make
+index 73b860f..60b7250 100644
+--- a/ydb/tools/ya.make
++++ b/ydb/tools/ya.make
+@@ -4,4 +4,4 @@ RECURSE(
+     partcheck
+-    query_replay
+-    query_replay_yt
++#    query_replay
++#    query_replay_yt
+     stress_tool
+diff --git a/ydb/ya.make b/ydb/ya.make
+index ac73a07..a0dd1fd 100644
+--- a/ydb/ya.make
++++ b/ydb/ya.make
+@@ -20,3 +20,3 @@ IF(NOT OPENSOURCE)
+   RECURSE(
+-    docs
++#    docs
+     yql_docs
+diff --git a/yql/essentials/tests/common/test_framework/udfs_deps/ya.make b/yql/essentials/tests/common/test_framework/udfs_deps/ya.make
+index 9f7135a..7be662c 100644
+--- a/yql/essentials/tests/common/test_framework/udfs_deps/ya.make
++++ b/yql/essentials/tests/common/test_framework/udfs_deps/ya.make
+@@ -34,3 +34,3 @@ SET(
+
+-IF (OS_LINUX AND CLANG)
++IF (OS_LINUX AND CLANG AND ARCH_X86_64)
+     SET(
