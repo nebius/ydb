@@ -8,6 +8,7 @@
 # - skips coredump artifacts (core/binary) so they are not published to S3
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
 import os
@@ -139,27 +140,57 @@ def save_log(build_root, fn, out_dir, log_url_prefix, trunc_size):
     return f"{log_url_prefix}{quoted_fpath}"
 
 
-def save_zip(suite_name, out_dir, url_prefix, logs_dir: Set[str]):
-    arc_name = f"{suite_name.replace('/', '-')}.zip"
+def default_zip_workers():
+    cpus = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count()
+    return max(1, (cpus or 1) // 4)
 
+
+def positive_int(value):
+    try:
+        number = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError('expected a positive integer') from None
+    if number < 1:
+        raise argparse.ArgumentTypeError('expected a positive integer')
+    return number
+
+
+def save_zip(arc_name, out_dir, url_prefix, logs_dir: Set[str]):
     arc_fn = os.path.join(out_dir, arc_name)
+    with zipfile.ZipFile(arc_fn, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=5) as zf:
+        for path in sorted(logs_dir):
+            log_print(f"put {path} into {arc_name}")
+            test_type = os.path.basename(os.path.dirname(path))
+            for root, _, files in os.walk(path):
+                for f in files:
+                    if is_coredump_artifact_file(f):
+                        log_print(f"skip coredump artifact in zip: {f}")
+                        continue
+                    filename = os.path.join(root, f)
+                    zf.write(filename, os.path.join(test_type, os.path.relpath(filename, path)))
+    return f"{url_prefix}{urllib.parse.quote(arc_name)}"
 
-    zf = zipfile.ZipFile(arc_fn, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=9)
 
-    for path in logs_dir:
-        log_print(f"put {path} into {arc_name}")
-        test_type = os.path.basename(os.path.dirname(path))
-        for root, dirs, files in os.walk(path):
-            for f in files:
-                if is_coredump_artifact_file(f):
-                    log_print(f"skip coredump artifact in zip: {f}")
-                    continue
-                filename = os.path.join(root, f)
-                zf.write(filename, os.path.join(test_type, os.path.relpath(filename, path)))
-    zf.close()
-
-    quoted_fpath = urllib.parse.quote(arc_name)
-    return f"{url_prefix}{quoted_fpath}"
+def save_suite_archives(jobs, test_stuff_out, test_stuff_prefix, workers):
+    if not jobs:
+        return
+    workers = min(workers, len(jobs))
+    log_print(f"Archiving {len(jobs)} suites with {workers} ZIP workers (compression level 5)")
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = {
+            pool.submit(save_zip, name, test_stuff_out, test_stuff_prefix, logsdirs): results
+            for name, logsdirs, results in jobs
+        }
+        try:
+            for future in as_completed(pending):
+                url = future.result()
+                for result in pending[future]:
+                    result.setdefault('links', {})['logsdir'] = [url]
+        except BaseException:
+            # In particular, don't start more archives after an out-of-space error.
+            for future in pending:
+                future.cancel()
+            raise
 
 
 def load_user_properties(test_dir):
@@ -213,7 +244,7 @@ def mute_test_result(result):
 
 
 def transform(report_file, mute_check: YaMuteCheck, ya_out_dir, log_url_prefix, log_out_dir, log_truncate_size,
-              test_stuff_out, test_stuff_prefix, test_dir, public_dir=None, public_dir_url=None):
+              test_stuff_out, test_stuff_prefix, test_dir, public_dir=None, public_dir_url=None, zip_workers=None):
     start_time = time.time()
     
     # Load JSON report
@@ -264,14 +295,14 @@ def transform(report_file, mute_check: YaMuteCheck, ya_out_dir, log_url_prefix, 
     # Process suites
     suites_start = time.time()
     total_save_log_time = 0
-    total_save_zip_time = 0
+    archive_jobs = []
+    archive_names = set()
     suite_count = 0
     
     for suite_name, results in suites.items():
         suite_count += 1
         has_fail_tests = False
         suite_logsdirs = set()
-        results_with_logsdir = []
         processed_files_cache = {}
         results_file_links = []
 
@@ -348,8 +379,6 @@ def transform(report_file, mute_check: YaMuteCheck, ya_out_dir, log_url_prefix, 
                     for file_path in paths:
                         if os.path.isdir(file_path):
                             suite_logsdirs.add(file_path)
-                            if result not in results_with_logsdir:
-                                results_with_logsdir.append(result)
                     # Remove logsdir from original_links to avoid keeping incorrect paths
                     # It will be set later if ZIP is created
                     if "logsdir" in result.get("links", {}):
@@ -411,17 +440,17 @@ def transform(report_file, mute_check: YaMuteCheck, ya_out_dir, log_url_prefix, 
         save_log_time = time.time() - save_log_start
         total_save_log_time += save_log_time
 
-        # Create ZIP archives
+        # Reserve unique names before starting workers: a/b and a-b flatten to the same stem.
         if has_fail_tests and suite_logsdirs:
-            save_zip_start = time.time()
-            url = save_zip(suite_name, test_stuff_out, test_stuff_prefix, suite_logsdirs)
-            save_zip_time = time.time() - save_zip_start
-            total_save_zip_time += save_zip_time
-            for result in results:
-                if "links" not in result:
-                    result["links"] = {}
-                result["links"]["logsdir"] = [url]
-        
+            stem = suite_name.replace('/', '-')
+            name = f'{stem}.zip'
+            suffix = 2
+            while name in archive_names:
+                name = f'{stem}-{suffix}.zip'
+                suffix += 1
+            archive_names.add(name)
+            archive_jobs.append((name, suite_logsdirs, results))
+
         for result in results:
             status = result.get("status", "")
             is_fail = status in ("FAILED", "ERROR")
@@ -442,6 +471,9 @@ def transform(report_file, mute_check: YaMuteCheck, ya_out_dir, log_url_prefix, 
                     else:
                         result["links"] = {}
 
+    save_zip_start = time.monotonic()
+    save_suite_archives(archive_jobs, test_stuff_out, test_stuff_prefix, zip_workers or default_zip_workers())
+    total_save_zip_time = time.monotonic() - save_zip_start
     suites_time = time.time() - suites_start
     log_print(f"Processed {suite_count} suites: {suites_time:.2f}s (save_log: {total_save_log_time:.2f}s, save_zip: {total_save_zip_time:.2f}s)")
 
@@ -500,6 +532,8 @@ def main():
     parser.add_argument("--ya_out", help="ya make output dir (for searching logs and artifacts)")
     parser.add_argument('--test_stuff_out', required=True, help='output dir for archive testing_out_stuff, relative to public_dir')
 
+    parser.add_argument('--zip-workers', type=positive_int,
+                        help='parallel ZIP workers (default: one quarter of available CPUs)')
     args = parser.parse_args()
 
     log_print(f"Start")
@@ -536,6 +570,7 @@ def main():
         args.test_dir,
         public_dir=args.public_dir,
         public_dir_url=args.public_dir_url,
+        zip_workers=args.zip_workers,
     )
 
 
