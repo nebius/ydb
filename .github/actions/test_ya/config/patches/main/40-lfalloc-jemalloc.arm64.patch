@@ -1,0 +1,13 @@
+diff --git a/library/cpp/lfalloc/dbg/ya.make b/library/cpp/lfalloc/dbg/ya.make
+index bc14ae2aa60..c52e9a7b533 100644
+--- a/library/cpp/lfalloc/dbg/ya.make
++++ b/library/cpp/lfalloc/dbg/ya.make
+@@ -8,7 +8,7 @@ NO_COMPILER_WARNINGS()
+
+ IF (ARCH_AARCH64)
+     PEERDIR(
+-        contrib/libs/jemalloc
++        library/cpp/malloc/jemalloc
+     )
+ ELSE()
+     IF ("${YMAKE}" MATCHES "devtools")

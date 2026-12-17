@@ -12,7 +12,7 @@ if [[ "${COLLECT_COREDUMPS:-false}" == true ]]; then ulimit -c unlimited; else u
 STATUS_STATE=pending "$CI_PYTHON" "$TEST_YA_HELPERS_DIR/github-status.py"
 printf 'Pre-commit check for %s has started.\n' "$ORIGINAL_HEAD" | "$CI_PYTHON" "$TEST_YA_HELPERS_DIR/comment-pr.py" --rewrite
 
-params=(--stat -DCONSISTENT_DEBUG --no-dir-outputs --build-all --force-build-depends
+params=(--stat -DCONSISTENT_DEBUG -DDEBUGINFO_LINES_ONLY=yes --no-dir-outputs --build-all --force-build-depends
     --test-failure-code 0 --link-threads "$LINK_THREADS")
 case "$BUILD_PRESET" in
     debug|relwithdebinfo|release) params+=(--build "$BUILD_PRESET") ;;
